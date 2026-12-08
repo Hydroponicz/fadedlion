@@ -22,15 +22,12 @@ public static class InputSetup
         Keys("inventory", Key.Tab, Key.I);
         Keys("journal", Key.J);
         Keys("sleep", Key.Z);
-        Keys("cam_left", Key.Comma);
-        Keys("cam_right", Key.Period);
         Keys("pause", Key.Escape);
         Keys("help", Key.F1);
         Keys("restart", Key.R);
+        Keys("reload", Key.R);
         Mouse("attack", MouseButton.Left);
-        Mouse("cam_drag", MouseButton.Middle);
-        Mouse("zoom_in", MouseButton.WheelUp);
-        Mouse("zoom_out", MouseButton.WheelDown);
+        Mouse("aim", MouseButton.Right);
     }
 
     private static void Keys(string action, params Key[] keys)

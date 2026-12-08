@@ -11,7 +11,7 @@ public partial class LootContainer : Node3D, IInteractable
     public bool Searched { get; private set; }
 
     public string Prompt => Searched ? (Items.Count > 0 ? $"Take from {DisplayName} ({Items.Count})" : $"{DisplayName} (empty)") : $"Search {DisplayName}";
-    public Vector3 InteractPosition => GlobalPosition + Vector3.Up * 0.5f;
+    public Vector3 InteractPosition => GlobalPosition + Vector3.Up * 0.6f;
     public bool CanInteract => !Searched || Items.Count > 0;
 
     public override void _Ready()

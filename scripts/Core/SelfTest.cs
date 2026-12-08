@@ -60,7 +60,6 @@ public partial class SelfTest : Node
         if (args.Contains("--outside"))
         {
             main.Player.GlobalPosition = NavigationServer3D.MapGetClosestPoint(map, new Vector3(-22, 0, 4));
-            main.CameraRig.GlobalPosition = main.Player.GlobalPosition;
         }
         var offset = args.Contains("--near") ? main.Player.Facing * 4f : new Vector3(14, 0, 0);
         var spot = NavigationServer3D.MapGetClosestPoint(map, main.Player.GlobalPosition + offset);
@@ -68,8 +67,37 @@ public partial class SelfTest : Node
         GD.Print($"[selftest] spawned alien at {spot}");
         if (args.Contains("--light")) main.Player.ToggleFlashlight();
         if (args.Contains("--items")) CallDeferred(MethodName.ItemTest);
+        if (args.Contains("--guns")) GunTest();
         // Make noise so it comes looking.
         if (!args.Contains("--quiet")) NoiseSystem.Emit(GetTree(), main.Player.GlobalPosition, 40f, NoiseKind.Combat, main.Player);
+    }
+
+    private async void GunTest()
+    {
+        var main = Main.Instance;
+        var p = main.Player;
+        var tree = GetTree();
+        var rifle = ItemDb.Create("rifle");
+        rifle.Loaded = 2;
+        p.Inventory.Add(rifle);
+        p.Inventory.Add(ItemDb.Create("ammo_308"));
+        p.UseItem(rifle);
+        GD.Print($"[guns] equipped={p.Equipped?.Def.Name} loaded={rifle.Loaded} reserve={p.Inventory.Rounds("ammo_308")}");
+        float hp0 = _alien.Health;
+        int shots = 0;
+        while (_alien.Alive && shots < 6)
+        {
+            p.AimAt(_alien.GlobalPosition + Vector3.Up * _alien.Species.Height * 0.5f);
+            await ToSignal(tree, SceneTree.SignalName.PhysicsFrame);
+            int before = rifle.Loaded;
+            p.FireGun();
+            if (rifle.Loaded < before) shots++;
+            GD.Print($"[guns] shot {shots}: loaded={rifle.Loaded} alien hp={_alien.Health:0} state={_alien.State} reloading={p.Reloading}");
+            for (int i = 0; i < 90; i++) await ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+            if (rifle.Loaded == 0 && !p.Reloading) p.StartReload();
+            while (p.Reloading) await ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        }
+        GD.Print($"[guns] alien hp {hp0:0} -> {_alien.Health:0}, alive={_alien.Alive}, loaded={rifle.Loaded}, reserve={p.Inventory.Rounds("ammo_308")}");
     }
 
     private void ItemTest()

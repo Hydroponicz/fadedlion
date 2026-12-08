@@ -45,6 +45,12 @@ public partial class Alien : CharacterBody3D
     private float _doorTimer;
     private float _blinkCooldown;
     private float _beamCooldown;
+    private float _weaponCooldown;
+    private float _laserCharge;
+    private Vector3 _laserAim;
+    private MeshInstance3D _laserBeam;
+    private float _strafeTimer;
+    private float _strafeSign = 1f;
     private float _shriekCooldown;
     private bool _decoysSpawned;
     private float _observeTime;
@@ -91,6 +97,7 @@ public partial class Alien : CharacterBody3D
 
         _blinkCooldown = _rng.RandfRange(4f, 8f);
         _beamCooldown = _rng.RandfRange(3f, 6f);
+        _weaponCooldown = _rng.RandfRange(0.8f, 2f);
         if (Species.Has(Trait.Nocturnal) && !IsDecoy && Main.Instance.Clock.Daylight > 0.5f) SetState(AlienState.Dormant);
     }
 
@@ -107,6 +114,8 @@ public partial class Alien : CharacterBody3D
         _attackCooldown -= dt;
         _blinkCooldown -= dt;
         _beamCooldown -= dt;
+        _weaponCooldown -= dt;
+        _strafeTimer -= dt;
         _shriekCooldown -= dt;
         _timeSinceSeen += dt;
         _timeSinceHit += dt;
@@ -169,9 +178,10 @@ public partial class Alien : CharacterBody3D
 
         // "Watched" = actually in front of the player's eyes, not just sensed nearby.
         var toMe = (GlobalPosition - _player.GlobalPosition).Flat();
-        _watched = seen && toMe.Length() > 0.01f && Mathf.RadToDeg(_player.Facing.AngleTo(toMe.Normalized())) < Player.ViewHalfAngle;
+        _watched = seen && _player.InView(center);
 
-        _visual.Visible = Perceived;
+        // First person: the renderer decides what you can see; they are always in the world.
+        _visual.Visible = true;
         _visual.SetDisguised(State == AlienState.Disguised);
 
         // Cloaked: barely a shimmer until close, lit up or recently struck.
@@ -389,6 +399,7 @@ public partial class Alien : CharacterBody3D
 
     private void SetState(AlienState s, float timer = 0f)
     {
+        if (s != AlienState.Hunt) CancelLaser();
         if (State == AlienState.Disguised && s != AlienState.Disguised) _visual.SetDisguised(false);
         State = s;
         _stateTimer = timer;
@@ -503,6 +514,15 @@ public partial class Alien : CharacterBody3D
                 }
                 TryBlink(playerDist);
                 TryStunBeam(playerDist);
+                if (UseWeapon(playerDist, dt)) break; // standing still while a laser charges
+                if (_strafeTimer > 0 && _seesPlayer)
+                {
+                    // Sidestep after firing.
+                    var side = (_player.GlobalPosition - GlobalPosition).Flat().Normalized().Cross(Vector3.Up) * _strafeSign;
+                    _facePlayer = true;
+                    GoTo(GlobalPosition + side * 3f, Species.RunSpeed * 0.8f);
+                    break;
+                }
                 var target = _seesPlayer ? _player.GlobalPosition : _lastKnown;
                 if (!_seesPlayer && GlobalPosition.Flat().DistanceTo(_lastKnown.Flat()) < 1.5f) { Investigate(_lastKnown); _stateTimer = 4f; break; }
                 if (_timeSinceSeen > 14f) { Investigate(_lastKnown); break; }
@@ -619,6 +639,100 @@ public partial class Alien : CharacterBody3D
         if (_player.GlobalPosition.DistanceTo(point) < 8f) Discover(Trait.Blink);
     }
 
+    private Vector3 EyePosition => GlobalPosition + Vector3.Up * Mathf.Clamp(Species.Height * 0.8f, 0.7f, 2.4f) + ForwardFlat * (Radius + 0.15f);
+    private Vector3 PlayerChest => _player.GlobalPosition + Vector3.Up * (_player.Sneaking ? 0.8f : 1.2f);
+
+    /// <summary>Fires plasma or charges a laser. Returns true while it must hold still.</summary>
+    private bool UseWeapon(float playerDist, float dt)
+    {
+        if (!Species.Armed || IsDecoy) return false;
+        if (_laserCharge > 0) { UpdateLaser(dt); return true; }
+        if (_weaponCooldown > 0 || !_seesPlayer || playerDist < 3f || playerDist > Species.WeaponRange || _player.Dead) return false;
+        var eye = EyePosition;
+        // Thermal sight can see you through a wall; their weapons can't shoot through one.
+        if (!Build.LineOfSight(this, eye, PlayerChest, new Godot.Collections.Array<Rid> { GetRid(), _player.GetRid() })) return false;
+
+        if (Species.Has(Trait.PlasmaWeapon))
+        {
+            var aim = PlayerChest + new Vector3(_rng.RandfRange(-0.5f, 0.5f), _rng.RandfRange(-0.2f, 0.3f), _rng.RandfRange(-0.5f, 0.5f));
+            PlasmaBolt.Fire(this, eye, aim, Species.BoltSpeed, Species.WeaponDamage, Species.EyeColor);
+            Main.Instance.Audio.Play(Sfx.Plasma, GlobalPosition);
+            _weaponCooldown = Species.WeaponCooldown * _rng.RandfRange(0.7f, 1.3f);
+            _strafeTimer = _rng.RandfRange(0.6f, 1.4f);
+            _strafeSign = _rng.Randf() < 0.5f ? -1f : 1f;
+            if (playerDist < 45f) Discover(Trait.PlasmaWeapon);
+            return false;
+        }
+
+        // Laser: a visible aiming line first.
+        _laserCharge = 1.15f;
+        _laserAim = PlayerChest;
+        _laserBeam = new MeshInstance3D
+        {
+            Mesh = new CylinderMesh { TopRadius = 0.012f, BottomRadius = 0.012f, Height = 1f, RadialSegments = 6 },
+            MaterialOverride = Build.Transparent(new Color(Species.EyeColor, 0.55f), true),
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            TopLevel = true,
+        };
+        AddChild(_laserBeam);
+        Main.Instance.Audio.Play(Sfx.LaserCharge, GlobalPosition);
+        if (playerDist < 30f)
+        {
+            Main.Instance.Hud.Log("A thin line of light settles on you.", new Color(1f, 0.4f, 0.4f));
+            _player.Stats.AddPanic(10f);
+        }
+        UpdateLaser(0f);
+        return true;
+    }
+
+    private void UpdateLaser(float dt)
+    {
+        _facePlayer = true;
+        // The aim lags behind you: move and it slides off; get behind cover and it's blocked.
+        _laserAim = _laserAim.MoveToward(PlayerChest, 2.4f * dt);
+        _laserCharge -= dt;
+        var eye = EyePosition;
+        var dir = (_laserAim - eye).Normalized();
+        var space = GetWorld3D().DirectSpaceState;
+        var query = PhysicsRayQueryParameters3D.Create(eye, eye + dir * Species.WeaponRange, Layers.Sight | Layers.Player, new Godot.Collections.Array<Rid> { GetRid() });
+        var hit = space.IntersectRay(query);
+        var end = hit.Count > 0 ? (Vector3)hit["position"] : eye + dir * Species.WeaponRange;
+        DrawBeam(eye, end, _laserCharge > 0 ? 1f : 6f);
+
+        if (_laserCharge > 0) return;
+        if (hit.Count > 0 && hit["collider"].AsGodotObject() is Player p)
+            p.TakeDamage(Species.WeaponDamage * _rng.RandfRange(0.85f, 1.15f), this, bleedChance: 0.7f);
+        Main.Instance.Audio.Play(Sfx.LaserFire, GlobalPosition);
+        var flash = new OmniLight3D { LightColor = Species.EyeColor, OmniRange = 5f, LightEnergy = 5f };
+        Main.Instance.WorldRoot.AddChild(flash);
+        flash.GlobalPosition = end;
+        var t = flash.CreateTween();
+        t.TweenProperty(flash, "light_energy", 0f, 0.35f);
+        t.TweenCallback(Callable.From(flash.QueueFree));
+        if (_player.GlobalPosition.DistanceTo(GlobalPosition) < 45f) Discover(Trait.LaserWeapon);
+        _weaponCooldown = Species.WeaponCooldown * _rng.RandfRange(0.8f, 1.2f);
+        var beam = _laserBeam;
+        _laserBeam = null;
+        var bt = beam.CreateTween();
+        bt.TweenInterval(0.12f);
+        bt.TweenCallback(Callable.From(beam.QueueFree));
+    }
+
+    private void DrawBeam(Vector3 from, Vector3 to, float thickness)
+    {
+        if (_laserBeam == null) return;
+        var dir = to - from;
+        float len = Mathf.Max(dir.Length(), 0.01f);
+        var basis = new Basis(new Quaternion(Vector3.Up, dir / len)) * Basis.FromScale(new Vector3(thickness, len, thickness));
+        _laserBeam.GlobalTransform = new Transform3D(basis, (from + to) / 2f);
+    }
+
+    private void CancelLaser()
+    {
+        _laserCharge = 0;
+        if (_laserBeam != null) { _laserBeam.QueueFree(); _laserBeam = null; }
+    }
+
     private void TryStunBeam(float playerDist)
     {
         if (!Species.Has(Trait.StunBeam) || _beamCooldown > 0 || !_seesPlayer || playerDist < 3.5f || playerDist > 15f || IsDecoy) return;
@@ -653,7 +767,7 @@ public partial class Alien : CharacterBody3D
         _player.Stats.AddPanic(35f);
         Main.Instance.Hud.Log("The crate UNFOLDS!", new Color(1f, 0.3f, 0.3f));
         Main.Instance.Audio.Play(Sfx.Shriek, GlobalPosition);
-        Main.Instance.CameraRig.Shake(1f);
+        _player.Shake(1f);
         Discover(Trait.Mimic);
     }
 
@@ -776,6 +890,11 @@ public partial class Alien : CharacterBody3D
             return;
         }
         if (State == AlienState.Disguised) Reveal();
+        if (!melee && Species.Has(Trait.Armored))
+        {
+            amount *= amount >= 60f ? 0.9f : 0.5f; // heavy rounds punch through
+            Discover(Trait.Armored);
+        }
         if (melee)
         {
             if (Species.Has(Trait.SoftBodied)) { amount *= 1.8f; Discover(Trait.SoftBodied); }
@@ -821,6 +940,7 @@ public partial class Alien : CharacterBody3D
     {
         if (_dead) return;
         if (State == AlienState.Grab) _player.ReleasedByGrabber();
+        CancelLaser();
         _dead = true;
         RemoveFromGroup(Groups.Aliens);
         _shape.SetDeferred(CollisionShape3D.PropertyName.Disabled, true);

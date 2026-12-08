@@ -3,7 +3,7 @@ using Godot;
 
 namespace FadedLion;
 
-public enum Sfx { Bang, Pickup, Click, Swing, Hit, Hurt, Shriek, Blink, Beam, Clank, Death, Alarm, Hum, Sting }
+public enum Sfx { Bang, Pickup, Click, Swing, Hit, Hurt, Shriek, Blink, Beam, Clank, Death, Alarm, Hum, Sting, Gunshot, HeavyShot, Empty, Reload, Plasma, LaserCharge, LaserFire, Static }
 
 /// <summary>
 /// All sound is synthesised at runtime: an ambient drone that tightens with tension, a heartbeat that
@@ -63,7 +63,9 @@ public partial class ProceduralAudio : Node
         {
             Sfx.Bang => 0.4f, Sfx.Pickup => 0.12f, Sfx.Click => 0.04f, Sfx.Swing => 0.2f, Sfx.Hit => 0.18f,
             Sfx.Hurt => 0.3f, Sfx.Shriek => 1.3f, Sfx.Blink => 0.35f, Sfx.Beam => 0.6f, Sfx.Clank => 0.4f,
-            Sfx.Death => 1.6f, Sfx.Alarm => 0.5f, Sfx.Hum => 5f, Sfx.Sting => 2.5f, _ => 0.2f,
+            Sfx.Death => 1.6f, Sfx.Alarm => 0.5f, Sfx.Hum => 5f, Sfx.Sting => 2.5f,
+            Sfx.Gunshot => 0.45f, Sfx.HeavyShot => 0.8f, Sfx.Empty => 0.05f, Sfx.Reload => 0.5f,
+            Sfx.Plasma => 0.6f, Sfx.LaserCharge => 1.15f, Sfx.LaserFire => 0.3f, Sfx.Static => 1.6f, _ => 0.2f,
         };
         _voices.Add(new Voice { Type = type, Duration = duration, Volume = volume });
     }
@@ -183,6 +185,40 @@ public partial class ProceduralAudio : Node
                 v.Phase2 += 72.5 * dt;
                 return (Sin(v.Phase) + Sin(v.Phase2) + 0.3f * Sin(v.Phase * 3)) * env * 0.18f;
             }
+            case Sfx.Gunshot:
+            case Sfx.HeavyShot:
+            {
+                bool heavy = v.Type == Sfx.HeavyShot;
+                v.Phase += (heavy ? 48 : 70) * dt;
+                v.Lp += (Noise() - v.Lp) * (heavy ? 0.25f : 0.45f);
+                float crack = Noise() * Mathf.Exp(-t * 60f);
+                float body = v.Lp * Mathf.Exp(-t * (heavy ? 6f : 11f));
+                float thump = Sin(v.Phase) * Mathf.Exp(-t * 14f);
+                return (crack * 0.9f + body * 1.4f + thump * 0.7f) * (heavy ? 0.9f : 0.7f);
+            }
+            case Sfx.Empty:
+                return (Sin(t * 2400) > 0 ? 1f : -1f) * (1 - k) * 0.12f;
+            case Sfx.Reload:
+            {
+                float c1 = t < 0.04f ? Noise() * (1 - t / 0.04f) : 0f;
+                float c2 = t > 0.32f && t < 0.38f ? Noise() * (1 - (t - 0.32f) / 0.06f) : 0f;
+                return (c1 + c2) * 0.35f;
+            }
+            case Sfx.Plasma:
+            {
+                v.Phase += (520 - 380 * k) * dt;
+                v.Lp += (Noise() - v.Lp) * 0.08f;
+                return (Sin(v.Phase) * 0.6f + v.Lp * 1.2f) * Mathf.Sin(k * Mathf.Pi) * 0.3f;
+            }
+            case Sfx.LaserCharge:
+                v.Phase += (300 + 2200 * k * k) * dt;
+                return Sin(v.Phase) * k * 0.14f;
+            case Sfx.LaserFire:
+                v.Phase += (3200 - 2000 * k) * dt;
+                return (Sin(v.Phase) + Noise() * 0.4f) * (1 - k) * 0.3f;
+            case Sfx.Static:
+                v.Lp += (Noise() - v.Lp) * 0.6f;
+                return (Noise() - v.Lp) * 0.12f * (0.7f + 0.3f * Mathf.Sin(t * 37f));
             case Sfx.Sting:
             {
                 float env = Mathf.Min(1f, t * 3f) * (1 - k);

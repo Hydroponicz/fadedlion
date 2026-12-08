@@ -21,7 +21,7 @@ public enum Trait
     // Quirks
     FreezesWhenWatched, Nocturnal, Mimic, Regenerating,
     // Technology
-    Cloaking, Emp, Blink, StunBeam, Decoys,
+    Cloaking, Emp, Blink, StunBeam, Decoys, PlasmaWeapon, LaserWeapon,
     // Weaknesses
     WeakToLight, WeakToSound, SoftBodied, Armored,
 }
@@ -54,6 +54,11 @@ public sealed class AlienSpecies
     public float AttackCooldown;
     public float SightRange;
     public float HearingMultiplier;
+    public float WeaponDamage;
+    public float WeaponCooldown;
+    public float BoltSpeed;
+    public float WeaponRange;
+    public bool Armed => Has(Trait.PlasmaWeapon) || Has(Trait.LaserWeapon);
 
     public readonly HashSet<Trait> Traits = new();
     public bool Has(Trait t) => Traits.Contains(t);
@@ -85,10 +90,13 @@ public sealed class AlienSpecies
         [Trait.StunBeam] = Make(Trait.StunBeam, TraitCategory.Technology, "Paralysing beam", "A beam of light hit me and my legs went numb. They can stop you from running."),
         [Trait.Decoys] = Make(Trait.Decoys, TraitCategory.Technology, "Projects decoys", "I hit it and it dissolved like smoke. Some of them aren't real."),
 
+        [Trait.PlasmaWeapon] = Make(Trait.PlasmaWeapon, TraitCategory.Technology, "Plasma weapons", "They're armed. Slow, glowing bolts of plasma - you can see them coming and sidestep. They burn. Treat burns or they'll keep eating at you."),
+        [Trait.LaserWeapon] = Make(Trait.LaserWeapon, TraitCategory.Technology, "Directed-energy weapons", "A thin aiming line finds you, a rising whine, then a beam that goes straight through. When you see the line, break line of sight. Now."),
+
         [Trait.WeakToLight] = Make(Trait.WeakToLight, TraitCategory.Weakness, "Burned by light", "Its skin blistered under the flashlight. Sustained light hurts them."),
         [Trait.WeakToSound] = Make(Trait.WeakToSound, TraitCategory.Weakness, "Overwhelmed by loud noise", "The alarm clock made it convulse. Loud, sustained noise stuns them."),
         [Trait.SoftBodied] = Make(Trait.SoftBodied, TraitCategory.Weakness, "Soft-bodied", "Blunt force goes right through them. Melee is effective."),
-        [Trait.Armored] = Make(Trait.Armored, TraitCategory.Weakness, "Armoured carapace", "My weapon bounced off its shell. Melee barely hurts them. Avoid, don't fight."),
+        [Trait.Armored] = Make(Trait.Armored, TraitCategory.Weakness, "Armoured carapace", "My weapon bounced off its shell. Melee barely scratches them and small rounds lose most of their punch. Only heavy rifle rounds really go through."),
     };
 
     private static TraitInfo Make(Trait t, TraitCategory c, string title, string note) => new() { Trait = t, Category = c, Title = title, Note = note };
@@ -142,6 +150,11 @@ public sealed class AlienSpecies
         s.Traits.Add(t1);
         if (rng.Randf() < 0.35f) { tech.Remove(t1); s.Traits.Add(Pick(tech)); }
 
+        // Most of them are armed. With what, nobody knows until it's fired at them.
+        float armedRoll = rng.Randf();
+        if (armedRoll < 0.38f) s.Traits.Add(Trait.PlasmaWeapon);
+        else if (armedRoll < 0.72f) s.Traits.Add(Trait.LaserWeapon);
+
         var weak = new List<Trait> { Trait.WeakToLight, Trait.WeakToSound, Trait.SoftBodied, Trait.Armored };
         if (s.Has(Trait.LightAttracted)) weak.Remove(Trait.WeakToLight);
         s.Traits.Add(Pick(weak));
@@ -159,6 +172,20 @@ public sealed class AlienSpecies
         if (s.Has(Trait.Armored)) s.MaxHealth *= 1.3f;
         if (s.Has(Trait.FreezesWhenWatched)) s.RunSpeed *= 1.35f; // it's fast when you're not looking
         if (s.Has(Trait.Stalker)) s.RunSpeed *= 1.1f;
+
+        if (s.Has(Trait.PlasmaWeapon))
+        {
+            s.WeaponDamage = rng.RandfRange(14f, 22f);
+            s.WeaponCooldown = rng.RandfRange(1.6f, 3.0f);
+            s.BoltSpeed = rng.RandfRange(13f, 20f);
+            s.WeaponRange = 30f;
+        }
+        else if (s.Has(Trait.LaserWeapon))
+        {
+            s.WeaponDamage = rng.RandfRange(24f, 38f);
+            s.WeaponCooldown = rng.RandfRange(4f, 6.5f);
+            s.WeaponRange = 38f;
+        }
 
         switch (s.Plan)
         {

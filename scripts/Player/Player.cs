@@ -3,15 +3,20 @@ using Godot;
 
 namespace FadedLion;
 
+/// <summary>
+/// First-person survivor: mouse-look, guns and melee, flashlight, survival stats.
+/// </summary>
 public partial class Player : CharacterBody3D
 {
     public const float WalkSpeed = 3.2f;
     public const float SprintSpeed = 5.6f;
     public const float SneakSpeed = 1.6f;
-    public const float EyeHeight = 1.55f;
-    public const float ViewHalfAngle = 62f;
-    public const float FlashlightHalfAngle = 24f;
-    public const float FlashlightRange = 20f;
+    public const float EyeHeight = 1.6f;
+    public const float CrouchEyeHeight = 1.05f;
+    public const float FlashlightHalfAngle = 22f;
+    public const float FlashlightRange = 22f;
+    public const float BaseFov = 75f;
+    public const float MouseSensitivity = 0.0024f;
 
     public readonly SurvivalStats Stats = new();
     public readonly Inventory Inventory = new();
@@ -21,29 +26,41 @@ public partial class Player : CharacterBody3D
     public bool Sneaking { get; private set; }
     public bool Sprinting { get; private set; }
     public bool Sleeping { get; private set; }
+    public bool Aiming { get; private set; }
     public bool Dead { get; private set; }
     public Alien Grabber { get; private set; }
     public float Grip { get; private set; }
     public float StunTimer { get; private set; }
-    public Vector3 Facing { get; private set; } = Vector3.Forward;
-    public Vector3 AimPoint { get; private set; }
+    public float ReloadProgress => _reloadTimer > 0 ? 1f - _reloadTimer / Mathf.Max(0.01f, Equipped?.Def.ReloadTime ?? 1f) : 0f;
+    public bool Reloading => _reloadTimer > 0;
+    /// <summary>Current weapon spread in degrees (drives the crosshair).</summary>
+    public float CurrentSpread { get; private set; }
     public IInteractable Focus { get; private set; }
+    public Camera3D Camera { get; private set; }
     public bool IsMoving => Velocity.Flat().Length() > 0.3f;
 
-    private CameraRig _cam;
+    /// <summary>Horizontal facing direction (used by AI: "is the player looking at me?").</summary>
+    public Vector3 Facing => (-GlobalTransform.Basis.Z).Flat().Normalized();
+    public Vector3 LookDirection => -Camera.GlobalTransform.Basis.Z;
+    public Vector3 EyePosition => Camera.GlobalPosition;
+    public float HeadingDegrees => Mathf.PosMod(Mathf.RadToDeg(-Rotation.Y), 360f);
+
+    private Node3D _head;
+    private Node3D _viewmodel;
+    private Node3D _weaponModel;
     private SpotLight3D _flashlight;
-    private OmniLight3D _presence;
-    private Node3D _visual;
-    private Node3D _weaponPivot;
-    private MeshInstance3D _weaponMesh;
+    private OmniLight3D _muzzleFlash;
+    private float _pitch;
     private float _attackCooldown;
+    private float _reloadTimer;
     private float _stepTimer;
     private float _senseTimer;
-    private float _darkPanicCap;
-    private readonly MeshInstance3D[] _rings = new MeshInstance3D[4];
-    private int _ringIndex;
-
-    public void Setup(CameraRig cam) => _cam = cam;
+    private float _bob;
+    private float _shake;
+    private float _recoilKick;
+    private float _empFlicker;
+    private float _eyeHeight = EyeHeight;
+    private Vector3 _viewmodelRest = new(0.26f, -0.24f, -0.45f);
 
     public override void _Ready()
     {
@@ -51,56 +68,53 @@ public partial class Player : CharacterBody3D
         CollisionMask = Layers.World | Layers.Door | Layers.Alien;
         AddChild(new CollisionShape3D { Shape = new CapsuleShape3D { Radius = 0.32f, Height = 1.75f }, Position = new Vector3(0, 0.875f, 0) });
 
-        _visual = new Node3D();
-        AddChild(_visual);
-        var jacket = Build.Mat(new Color(0.55f, 0.42f, 0.25f));
-        var skin = Build.Mat(new Color(0.85f, 0.68f, 0.55f));
-        var jeans = Build.Mat(new Color(0.2f, 0.25f, 0.38f));
-        // A faint see-through-walls silhouette so you never lose yourself behind geometry.
-        var xray = Build.Transparent(new Color(0.45f, 0.8f, 1f, 0.16f), true);
-        xray.DepthTest = BaseMaterial3D.DepthTestEnum.Inverted; // only drawn where something hides the player
-        xray.RenderPriority = 10;
-        jacket.NextPass = xray;
-        jeans.NextPass = xray;
+        // Body is only drawn as a shadow.
+        var body = Build.Mesh(this, new CapsuleMesh { Radius = 0.28f, Height = 1.75f }, new Vector3(0, 0.875f, 0), Build.Mat(new Color(0.4f, 0.35f, 0.3f)));
+        body.CastShadow = GeometryInstance3D.ShadowCastingSetting.ShadowsOnly;
 
-        Build.Mesh(_visual, new CapsuleMesh { Radius = 0.26f, Height = 0.9f }, new Vector3(0, 1.15f, 0), jacket);
-        Build.Mesh(_visual, new CapsuleMesh { Radius = 0.2f, Height = 0.85f }, new Vector3(0, 0.45f, 0), jeans);
-        Build.Mesh(_visual, new SphereMesh { Radius = 0.17f, Height = 0.36f }, new Vector3(0, 1.72f, 0), skin);
-        Build.Box(_visual, new Vector3(0.38f, 0.45f, 0.18f), new Vector3(0, 1.2f, 0.25f), Build.Mat(new Color(0.25f, 0.3f, 0.2f))); // backpack
-        Build.Box(_visual, new Vector3(0.12f, 0.05f, 0.1f), new Vector3(0, 1.75f, -0.17f), Build.Mat(new Color(0.15f, 0.12f, 0.1f))); // eyes/brow: shows facing
+        _head = new Node3D { Position = new Vector3(0, EyeHeight, 0) };
+        AddChild(_head);
+        Camera = new Camera3D { Fov = BaseFov, Near = 0.05f, Far = 220f, Current = true };
+        _head.AddChild(Camera);
 
-        _weaponPivot = new Node3D { Position = new Vector3(0.32f, 1.15f, -0.1f) };
-        _visual.AddChild(_weaponPivot);
-        _weaponMesh = Build.Box(_weaponPivot, new Vector3(0.07f, 0.07f, 0.9f), new Vector3(0, 0, -0.45f), Build.Mat(new Color(0.45f, 0.35f, 0.25f)));
-        _weaponMesh.Visible = false;
+        _viewmodel = new Node3D { Position = _viewmodelRest };
+        Camera.AddChild(_viewmodel);
 
         _flashlight = new SpotLight3D
         {
-            Position = new Vector3(-0.2f, 1.3f, -0.3f),
+            Position = new Vector3(-0.15f, -0.12f, -0.1f),
             SpotRange = FlashlightRange,
             SpotAngle = FlashlightHalfAngle + 4,
+            SpotAttenuation = 0.8f,
             LightEnergy = 4f,
             LightColor = new Color(1f, 0.95f, 0.82f),
             ShadowEnabled = true,
             Visible = false,
         };
-        _flashlight.RotationDegrees = new Vector3(-6, 0, 0);
-        _visual.AddChild(_flashlight);
+        Camera.AddChild(_flashlight);
 
-        _presence = new OmniLight3D { Position = new Vector3(0, 2.2f, 0), OmniRange = 3.5f, LightEnergy = 0.25f, LightColor = new Color(0.6f, 0.7f, 1f) };
-        AddChild(_presence);
+        _muzzleFlash = new OmniLight3D { LightColor = new Color(1f, 0.75f, 0.4f), OmniRange = 9f, LightEnergy = 0f, Position = new Vector3(0.25f, -0.15f, -1.0f) };
+        Camera.AddChild(_muzzleFlash);
 
-        var ringMat = Build.Transparent(new Color(1f, 1f, 1f, 0.5f), true);
-        for (int i = 0; i < _rings.Length; i++)
-        {
-            _rings[i] = new MeshInstance3D { Mesh = new TorusMesh { InnerRadius = 0.96f, OuterRadius = 1f, Rings = 48 }, MaterialOverride = ringMat.Duplicate() as Material, Visible = false, TopLevel = true };
-            _rings[i].CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-            AddChild(_rings[i]);
-        }
-
-        // Starting kit: you woke up with almost nothing.
+        // Starting kit: whatever you grabbed on the way out.
+        var pistol = ItemDb.Create("pistol");
+        pistol.Loaded = 8;
+        Inventory.Add(pistol);
+        Inventory.Add(ItemDb.Create("radio"));
         Inventory.Add(ItemDb.Create("water"));
         Inventory.Add(ItemDb.Create("chocolate"));
+        Equip(pistol);
+    }
+
+    public override void _UnhandledInput(InputEvent e)
+    {
+        if (Dead || Input.MouseMode != Input.MouseModeEnum.Captured) return;
+        if (e is InputEventMouseMotion motion && !Sleeping)
+        {
+            float sens = MouseSensitivity * (Aiming ? Camera.Fov / BaseFov : 1f);
+            RotateY(-motion.Relative.X * sens);
+            _pitch = Mathf.Clamp(_pitch - motion.Relative.Y * sens, Mathf.DegToRad(-85), Mathf.DegToRad(85));
+        }
     }
 
     // ------------------------------------------------------------------ main loop
@@ -113,7 +127,7 @@ public partial class Player : CharacterBody3D
 
         _attackCooldown -= dt;
         StunTimer = Mathf.Max(0, StunTimer - dt);
-        UpdateAim();
+        UpdateCamera(dt);
 
         if (Sleeping)
         {
@@ -132,19 +146,22 @@ public partial class Player : CharacterBody3D
             return;
         }
 
+        bool controls = Input.MouseMode == Input.MouseModeEnum.Captured;
+
         // Movement
-        var input = Input.GetVector("move_left", "move_right", "move_forward", "move_back");
-        var dir = (_cam.Right * input.X - _cam.Forward * input.Y);
+        var input = controls ? Input.GetVector("move_left", "move_right", "move_forward", "move_back") : Vector2.Zero;
+        var dir = (GlobalTransform.Basis * new Vector3(input.X, 0, input.Y)).Flat();
         if (dir.LengthSquared() > 1) dir = dir.Normalized();
-        bool wantsSprint = Input.IsActionPressed("sprint") && dir != Vector3.Zero && !Sneaking;
+        Aiming = controls && Input.IsActionPressed("aim") && !Reloading;
+        bool wantsSprint = controls && Input.IsActionPressed("sprint") && input.Y < -0.1f && !Sneaking && !Aiming;
         Sprinting = wantsSprint && Stats.Stamina > 1f;
 
         float speed = Sneaking ? SneakSpeed : Sprinting ? SprintSpeed : WalkSpeed;
+        if (Aiming) speed *= 0.6f;
         if (Stats.Fatigue > 85) speed *= 0.8f;
         if (Inventory.TotalWeight > Inventory.MaxWeight * 0.8f) speed *= 0.85f;
         if (Stats.Health < 25) speed *= 0.8f;
         if (StunTimer > 0) speed *= 0.35f;
-
         if (Sprinting) Stats.Stamina = Mathf.Max(0, Stats.Stamina - 16f * dt);
 
         var target = dir * speed;
@@ -155,9 +172,9 @@ public partial class Player : CharacterBody3D
         Velocity = v;
         MoveAndSlide();
 
-        // Footsteps make noise.
         if (IsMoving)
         {
+            _bob += dt * (Sprinting ? 14f : Sneaking ? 6f : 9f);
             _stepTimer -= dt;
             if (_stepTimer <= 0)
             {
@@ -168,30 +185,38 @@ public partial class Player : CharacterBody3D
         }
 
         Stats.Tick(clock.LastDeltaMinutes, dt, Sprinting, false);
+        UpdateReload(dt);
+        UpdateSpread();
         UpdateFlashlight(dt);
         UpdateDarknessPanic(dt);
         UpdateFocus();
-        HandleActions();
+        if (controls) HandleActions();
         CheckDeath();
     }
 
-    private void UpdateAim()
+    private void UpdateCamera(float dt)
     {
-        var camera = _cam.Camera;
-        var mouse = GetViewport().GetMousePosition();
-        var from = camera.ProjectRayOrigin(mouse);
-        var normal = camera.ProjectRayNormal(mouse);
-        var hit = new Plane(Vector3.Up, 0f).IntersectsRay(from, normal);
-        if (hit is Vector3 point)
-        {
-            AimPoint = point;
-            var d = (point - GlobalPosition).Flat();
-            if (d.LengthSquared() > 0.04f && Grabber == null && !Sleeping)
-            {
-                Facing = d.Normalized();
-                _visual.Rotation = new Vector3(0, Mathf.Atan2(-Facing.X, -Facing.Z), 0);
-            }
-        }
+        _eyeHeight = Mathf.MoveToward(_eyeHeight, Sneaking ? CrouchEyeHeight : EyeHeight, 3f * dt);
+        float bobY = IsMoving && !Sleeping ? Mathf.Sin(_bob) * (Sprinting ? 0.06f : 0.03f) : 0f;
+        float bobX = IsMoving && !Sleeping ? Mathf.Cos(_bob * 0.5f) * 0.02f : 0f;
+        _head.Position = new Vector3(0, _eyeHeight + bobY, 0);
+
+        // Recoil recovers; panic adds a tremble.
+        _recoilKick = Mathf.MoveToward(_recoilKick, 0f, dt * 8f);
+        _shake = Mathf.Max(0, _shake - dt * 2.5f);
+        float tremble = Stats.PanicNormalized > 0.5f ? (Stats.PanicNormalized - 0.5f) * 0.01f : 0f;
+        var shake = new Vector3((float)GD.RandRange(-1, 1), (float)GD.RandRange(-1, 1), 0) * (_shake * 0.04f + tremble);
+        _head.Rotation = new Vector3(_pitch + shake.X, shake.Y, Grabber != null ? Mathf.Sin(Time.GetTicksMsec() * 0.02f) * 0.08f : 0f);
+
+        float fov = Aiming && Equipped?.Def.Kind == ItemKind.Gun ? Equipped.Def.AimFov : BaseFov;
+        if (Sprinting) fov += 6f;
+        Camera.Fov = Mathf.Lerp(Camera.Fov, fov, 1f - Mathf.Exp(-12f * dt));
+
+        var restPos = Aiming ? new Vector3(0f, -0.17f, -0.35f) : _viewmodelRest;
+        var sway = new Vector3(bobX, bobY * 0.5f, _recoilKick * 0.08f);
+        if (Sprinting) restPos += new Vector3(-0.05f, -0.08f, 0.05f);
+        if (Reloading) restPos += new Vector3(0, -0.15f, 0);
+        _viewmodel.Position = _viewmodel.Position.Lerp(restPos + sway, 1f - Mathf.Exp(-14f * dt));
     }
 
     private void HandleActions()
@@ -205,61 +230,62 @@ public partial class Player : CharacterBody3D
         if (Input.IsActionJustPressed("interact") && Focus != null) Focus.Interact(this);
         if (Input.IsActionJustPressed("shove")) Shove();
         if (Input.IsActionJustPressed("sleep")) TrySleep();
-        if (Input.IsActionPressed("attack") && !Main.Instance.Hud.PointerOverUi) Attack();
+        if (Input.IsActionJustPressed("reload")) StartReload();
+
+        if (Equipped?.Def.Kind == ItemKind.Gun)
+        {
+            bool trigger = Equipped.Def.Automatic ? Input.IsActionPressed("attack") : Input.IsActionJustPressed("attack");
+            if (trigger) FireGun();
+        }
+        else if (Input.IsActionPressed("attack")) Melee();
     }
 
     // ------------------------------------------------------------------ perception
 
+    /// <summary>Is this point on screen (inside the camera frustum)?</summary>
+    public bool InView(Vector3 point) => Camera.IsPositionInFrustum(point);
+
     /// <summary>
-    /// Can the player currently see this point? Project-Zomboid-style view cone: you only see what's in front of you,
-    /// in line of sight, and how far depends on light.
+    /// Can the player currently see this point? It must be on screen, in line of sight and close enough for the light.
+    /// Anything within arm's reach is felt, even behind you.
     /// </summary>
     public bool CanSee(Vector3 point, out bool viaFlashlight)
     {
         viaFlashlight = false;
-        var eye = GlobalPosition + Vector3.Up * EyeHeight;
-        var to = point - eye;
-        float dist = to.Flat().Length();
-        if (dist < 2.2f) return Build.LineOfSight(this, eye, point, new Godot.Collections.Array<Rid> { GetRid() }); // you can feel it, even behind you
+        var eye = EyePosition;
+        float dist = eye.DistanceTo(point);
+        var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+        if (dist < 2.2f) return Build.LineOfSight(this, eye, point, exclude);
+        if (!InView(point)) return false;
 
-        float angle = Mathf.RadToDeg(Facing.AngleTo(to.Flat().Normalized()));
-        if (angle > ViewHalfAngle) return false;
-
-        float daylight = Main.Instance.Clock.Daylight;
-        float range = Mathf.Lerp(8f, 34f, daylight);
-        if (InFlashlightCone(point, dist, angle))
+        float range = Mathf.Lerp(9f, 60f, Main.Instance.Clock.Daylight);
+        if (InFlashlightCone(point))
         {
             range = Mathf.Max(range, FlashlightRange + 2f);
             viaFlashlight = true;
         }
         if (dist > range) return false;
-        return Build.LineOfSight(this, eye, point, new Godot.Collections.Array<Rid> { GetRid() });
+        return Build.LineOfSight(this, eye, point, exclude);
     }
 
-    private bool InFlashlightCone(Vector3 point, float dist, float angle)
-        => FlashlightOn && Battery > 0 && dist <= FlashlightRange && angle <= FlashlightHalfAngle;
+    private bool InFlashlightCone(Vector3 point)
+    {
+        if (!FlashlightOn || Battery <= 0) return false;
+        var to = point - EyePosition;
+        return to.Length() <= FlashlightRange && Mathf.RadToDeg(LookDirection.AngleTo(to.Normalized())) <= FlashlightHalfAngle;
+    }
 
     /// <summary>Is this point lit by the flashlight beam (with line of sight)?</summary>
     public bool InFlashlightBeam(Vector3 point)
     {
-        if (!FlashlightOn || Battery <= 0 || Dead) return false;
-        var eye = GlobalPosition + Vector3.Up * 1.3f;
-        var to = (point - eye).Flat();
-        float dist = to.Length();
-        if (dist > FlashlightRange) return false;
-        float angle = Mathf.RadToDeg(Facing.AngleTo(to.Normalized()));
-        if (angle > FlashlightHalfAngle) return false;
-        return Build.LineOfSight(this, eye, point, new Godot.Collections.Array<Rid> { GetRid() });
+        if (Dead || !InFlashlightCone(point)) return false;
+        return Build.LineOfSight(this, EyePosition, point, new Godot.Collections.Array<Rid> { GetRid() });
     }
 
     private void UpdateDarknessPanic(float dt)
     {
-        // Darkness without a light slowly frays the nerves.
-        if (Main.Instance.Clock.Daylight < 0.25f && !(FlashlightOn && Battery > 0))
-        {
-            _darkPanicCap = 35f;
-            if (Stats.Panic < _darkPanicCap) Stats.AddPanic(3.2f * dt);
-        }
+        if (Main.Instance.Clock.Daylight < 0.25f && !(FlashlightOn && Battery > 0) && Stats.Panic < 35f)
+            Stats.AddPanic(3.2f * dt);
     }
 
     // ------------------------------------------------------------------ flashlight
@@ -286,14 +312,12 @@ public partial class Player : CharacterBody3D
                 Main.Instance.Hud.Log("The flashlight flickers and dies.", new Color(1, 0.6f, 0.4f));
             }
         }
-        float flicker = Battery < 15 ? (GD.Randf() < 0.08f ? 0.2f : 1f) : 1f;
+        float flicker = Battery < 15 && GD.Randf() < 0.08f ? 0.2f : 1f;
         _flashlight.Visible = FlashlightOn;
         _flashlight.LightEnergy = 4f * flicker * (_empFlicker > 0 && GD.Randf() < 0.5f ? 0.1f : 1f);
         _empFlicker = Mathf.Max(0, _empFlicker - dt);
-        _presence.LightEnergy = Mathf.Lerp(0.3f, 0f, Main.Instance.Clock.Daylight);
+        _muzzleFlash.LightEnergy = Mathf.MoveToward(_muzzleFlash.LightEnergy, 0f, dt * 80f);
     }
-
-    private float _empFlicker;
 
     /// <summary>Alien interference: drains the battery and makes the light stutter.</summary>
     public bool ApplyEmp(float drain, float dt)
@@ -309,27 +333,147 @@ public partial class Player : CharacterBody3D
     private void UpdateFocus()
     {
         IInteractable best = null;
-        float bestScore = float.MaxValue;
+        float bestAngle = 28f;
+        var eye = EyePosition;
+        var look = LookDirection;
         foreach (var node in GetTree().GetNodesInGroup(Groups.Interactable))
         {
             if (node is not IInteractable it || !it.CanInteract) continue;
-            var to = (it.InteractPosition - GlobalPosition).Flat();
-            float d = to.Length();
-            if (d > 2.1f) continue;
-            float facingBonus = d > 0.01f ? Facing.Dot(to / d) : 1f;
-            float score = d - facingBonus * 0.8f;
-            if (score < bestScore) { bestScore = score; best = it; }
+            var to = it.InteractPosition - eye;
+            if (to.Flat().Length() > 2.4f) continue;
+            float angle = Mathf.RadToDeg(look.AngleTo(to.Normalized()));
+            if (angle < bestAngle) { bestAngle = angle; best = it; }
         }
         Focus = best;
     }
 
-    // ------------------------------------------------------------------ combat
+    // ------------------------------------------------------------------ guns
 
-    private void Attack()
+    private void UpdateSpread()
+    {
+        if (Equipped?.Def.Kind != ItemKind.Gun) { CurrentSpread = 0; return; }
+        float s = Equipped.Def.Spread;
+        if (Aiming) s *= 0.3f;
+        if (IsMoving) s *= Sprinting ? 3f : 1.6f;
+        if (Sneaking && !IsMoving) s *= 0.8f;
+        s *= 1f + Stats.PanicNormalized * 1.5f; // shaking hands
+        s += _recoilKick * 1.2f;
+        CurrentSpread = s;
+    }
+
+    /// <summary>Turns body and head to look at a point (used by the self-test).</summary>
+    public void AimAt(Vector3 point)
+    {
+        var flat = new Vector3(point.X, GlobalPosition.Y, point.Z);
+        if (flat.DistanceTo(GlobalPosition) > 0.01f) LookAt(flat, Vector3.Up);
+        var d = point - EyePosition;
+        _pitch = Mathf.Atan2(d.Y, new Vector2(d.X, d.Z).Length());
+        _head.Rotation = new Vector3(_pitch, 0, 0);
+    }
+
+    internal void FireGun()
+    {
+        var gun = Equipped;
+        if (_attackCooldown > 0 || Reloading || Sprinting) return;
+        if (gun.Loaded <= 0)
+        {
+            _attackCooldown = 0.3f;
+            Main.Instance.Audio.Play(Sfx.Empty);
+            if (Inventory.Rounds(gun.Def.AmmoId) > 0) StartReload();
+            else Main.Instance.Hud.Log($"Empty. No {ItemDb.All[gun.Def.AmmoId].Name.ToLower()} left.", new Color(1f, 0.6f, 0.4f));
+            return;
+        }
+        gun.Loaded--;
+        _attackCooldown = gun.Def.FireInterval;
+
+        var space = GetWorld3D().DirectSpaceState;
+        var origin = EyePosition;
+        var exclude = new Godot.Collections.Array<Rid> { GetRid() };
+        bool hitSomething = false;
+        for (int i = 0; i < gun.Def.Pellets; i++)
+        {
+            var dir = Scatter(LookDirection, CurrentSpread);
+            var query = PhysicsRayQueryParameters3D.Create(origin, origin + dir * 150f, Layers.Sight | Layers.Alien, exclude);
+            var hit = space.IntersectRay(query);
+            if (hit.Count == 0) continue;
+            var point = (Vector3)hit["position"];
+            if (hit["collider"].AsGodotObject() is Alien alien && alien.Alive)
+            {
+                bool weakSpot = point.Y > alien.GlobalPosition.Y + alien.Species.Height * 0.72f;
+                float dmg = gun.Def.Damage * (weakSpot ? 1.8f : 1f);
+                alien.TakeDamage(dmg, origin, gun.Def.Pellets > 1 ? 0.6f : 1.2f, melee: false);
+                Main.Instance.Hud.HitMarker(weakSpot);
+                hitSomething = true;
+            }
+            else ImpactSpark(point);
+        }
+        if (hitSomething) Main.Instance.Audio.Play(Sfx.Hit);
+
+        // Kick
+        float recoil = Mathf.DegToRad(gun.Def.Recoil) * (Aiming ? 0.7f : 1f);
+        _pitch = Mathf.Clamp(_pitch + recoil, Mathf.DegToRad(-85), Mathf.DegToRad(85));
+        RotateY((float)GD.RandRange(-0.4, 0.4) * recoil);
+        _recoilKick = Mathf.Min(_recoilKick + gun.Def.Recoil * 0.4f, 3f);
+        _shake = Mathf.Max(_shake, gun.Def.Recoil * 0.12f);
+        _muzzleFlash.LightEnergy = 6f;
+        Main.Instance.Audio.Play(gun.Def.Pellets > 1 || gun.Def.Damage > 60 ? Sfx.HeavyShot : Sfx.Gunshot);
+
+        // Every shot is a beacon.
+        NoiseSystem.Emit(GetTree(), GlobalPosition, gun.Def.NoiseRadius, NoiseKind.Gunshot, this);
+        if (gun.Loaded == 0) Main.Instance.Hud.Log("Magazine empty. [R] to reload.", new Color(1f, 0.8f, 0.5f));
+    }
+
+    private static Vector3 Scatter(Vector3 dir, float spreadDeg)
+    {
+        if (spreadDeg <= 0.01f) return dir;
+        var right = dir.Cross(Vector3.Up).Normalized();
+        if (right.LengthSquared() < 0.01f) right = Vector3.Right;
+        var up = right.Cross(dir).Normalized();
+        float r = Mathf.DegToRad(spreadDeg) * Mathf.Sqrt(GD.Randf());
+        float a = GD.Randf() * Mathf.Tau;
+        return (dir + right * Mathf.Cos(a) * r + up * Mathf.Sin(a) * r).Normalized();
+    }
+
+    private void ImpactSpark(Vector3 at)
+    {
+        var spark = Build.Mesh(Main.Instance.WorldRoot, new SphereMesh { Radius = 0.04f, Height = 0.08f }, at, Build.Glow(new Color(1f, 0.8f, 0.4f), 4f), false);
+        var t = spark.CreateTween();
+        t.TweenProperty(spark, "scale", Vector3.One * 0.1f, 0.25f);
+        t.TweenCallback(Callable.From(spark.QueueFree));
+    }
+
+    public void StartReload()
+    {
+        var gun = Equipped;
+        if (gun?.Def.Kind != ItemKind.Gun || Reloading || gun.Loaded >= gun.Def.MagSize) return;
+        if (Inventory.Rounds(gun.Def.AmmoId) <= 0)
+        {
+            Main.Instance.Hud.Log($"No {ItemDb.All[gun.Def.AmmoId].Name.ToLower()} for the {gun.Def.Name.ToLower()}.", new Color(1f, 0.6f, 0.4f));
+            return;
+        }
+        _reloadTimer = gun.Def.ReloadTime;
+        Main.Instance.Audio.Play(Sfx.Reload);
+        NoiseSystem.Emit(GetTree(), GlobalPosition, 3f, NoiseKind.Search, this);
+    }
+
+    private void UpdateReload(float dt)
+    {
+        if (_reloadTimer <= 0) return;
+        if (Equipped?.Def.Kind != ItemKind.Gun || Sprinting) { _reloadTimer = 0; return; }
+        _reloadTimer -= dt;
+        if (_reloadTimer > 0) return;
+        var gun = Equipped;
+        gun.Loaded += Inventory.TakeRounds(gun.Def.AmmoId, gun.Def.MagSize - gun.Loaded);
+        Main.Instance.Audio.Play(Sfx.Click);
+    }
+
+    // ------------------------------------------------------------------ melee
+
+    private void Melee()
     {
         if (_attackCooldown > 0) return;
         float damage = 7f, range = 1.3f, cooldown = 0.55f, stamina = 6f, knockback = 1.5f;
-        if (Equipped != null)
+        if (Equipped?.Def.Kind == ItemKind.Weapon)
         {
             damage = Equipped.Def.Damage;
             range = Equipped.Def.Range;
@@ -349,12 +493,11 @@ public partial class Player : CharacterBody3D
         SwingAnimation(cooldown);
         NoiseSystem.Emit(GetTree(), GlobalPosition, 9f, NoiseKind.Combat, this);
 
-        // Shaky hands: panic makes you miss.
         float missChance = Stats.PanicNormalized * 0.4f + (Stats.Fatigue > 80 ? 0.1f : 0f);
         var targets = GetTree().GetNodesInGroup(Groups.Aliens).OfType<Alien>()
-            .Where(a => a.Alive && InArc(a.GlobalPosition, range + a.Radius, 65f))
+            .Where(a => a.Alive && InArc(a.GlobalPosition, range + a.Radius, 50f))
             .OrderBy(a => a.GlobalPosition.DistanceTo(GlobalPosition))
-            .Take(Equipped != null && Equipped.Def.Id == "axe" ? 2 : 1)
+            .Take(Equipped?.Def.Id == "axe" ? 2 : 1)
             .ToList();
         if (targets.Count == 0)
         {
@@ -371,9 +514,10 @@ public partial class Player : CharacterBody3D
             }
             alien.TakeDamage(damage, GlobalPosition, knockback, melee: true);
             Main.Instance.Audio.Play(Sfx.Hit, alien.GlobalPosition);
-            _cam.Shake(0.4f);
+            Main.Instance.Hud.HitMarker(false);
+            Shake(0.4f);
         }
-        if (Equipped != null)
+        if (Equipped?.Def.Kind == ItemKind.Weapon)
         {
             Equipped.Durability--;
             if (Equipped.Durability <= 0)
@@ -395,10 +539,11 @@ public partial class Player : CharacterBody3D
 
     private void SwingAnimation(float duration)
     {
-        _weaponPivot.Rotation = new Vector3(0, 0.9f, 0);
+        if (_weaponModel == null) return;
+        _weaponModel.Rotation = new Vector3(0.6f, 0.9f, 0);
         var t = CreateTween();
-        t.TweenProperty(_weaponPivot, "rotation:y", -1.1f, Mathf.Min(0.18f, duration * 0.4f));
-        t.TweenProperty(_weaponPivot, "rotation:y", 0f, Mathf.Min(0.25f, duration * 0.5f));
+        t.TweenProperty(_weaponModel, "rotation", new Vector3(-0.5f, -0.9f, 0), Mathf.Min(0.15f, duration * 0.4f));
+        t.TweenProperty(_weaponModel, "rotation", Vector3.Zero, Mathf.Min(0.25f, duration * 0.5f));
     }
 
     private void Shove()
@@ -407,7 +552,7 @@ public partial class Player : CharacterBody3D
         {
             Grip -= 16f + Stats.Stamina * 0.06f;
             Stats.Stamina = Mathf.Max(0, Stats.Stamina - 5f);
-            _cam.Shake(0.3f);
+            Shake(0.3f);
             Main.Instance.Audio.Play(Sfx.Hit);
             if (Grip <= 0) BreakFree();
             return;
@@ -418,7 +563,7 @@ public partial class Player : CharacterBody3D
         SwingAnimation(0.4f);
         foreach (var alien in GetTree().GetNodesInGroup(Groups.Aliens).OfType<Alien>())
         {
-            if (alien.Alive && InArc(alien.GlobalPosition, 1.4f + alien.Radius, 80f))
+            if (alien.Alive && InArc(alien.GlobalPosition, 1.4f + alien.Radius, 70f))
             {
                 alien.TakeDamage(2f, GlobalPosition, 4.5f, melee: true, stun: 0.9f);
                 Main.Instance.Audio.Play(Sfx.Hit, alien.GlobalPosition);
@@ -429,26 +574,56 @@ public partial class Player : CharacterBody3D
     public void Equip(Item item)
     {
         Equipped = item;
-        _weaponMesh.Visible = item != null;
-        if (item != null)
+        _reloadTimer = 0;
+        _weaponModel?.QueueFree();
+        _weaponModel = null;
+        if (item == null) return;
+
+        _weaponModel = new Node3D();
+        _viewmodel.AddChild(_weaponModel);
+        var metal = Build.Mat(new Color(0.12f, 0.12f, 0.13f), 0.4f, 0.6f);
+        var wood = Build.Mat(new Color(0.4f, 0.27f, 0.15f));
+        switch (item.Def.Id)
         {
-            var len = item.Def.Range * 0.5f;
-            _weaponMesh.Mesh = new BoxMesh { Size = new Vector3(0.07f, 0.07f, len) };
-            _weaponMesh.Position = new Vector3(0, 0, -len / 2);
-            var color = item.Def.Id switch
+            case "pistol":
+                Build.Box(_weaponModel, new Vector3(0.04f, 0.05f, 0.2f), new Vector3(0, 0, -0.05f), metal, false);
+                Build.Box(_weaponModel, new Vector3(0.035f, 0.11f, 0.05f), new Vector3(0, -0.07f, 0.03f), metal, false).RotationDegrees = new Vector3(-15, 0, 0);
+                break;
+            case "shotgun":
+                Build.Box(_weaponModel, new Vector3(0.05f, 0.06f, 0.75f), new Vector3(0, 0, -0.3f), metal, false);
+                Build.Box(_weaponModel, new Vector3(0.055f, 0.05f, 0.22f), new Vector3(0, -0.05f, -0.4f), wood, false);
+                Build.Box(_weaponModel, new Vector3(0.05f, 0.09f, 0.3f), new Vector3(0, -0.04f, 0.15f), wood, false);
+                break;
+            case "rifle":
+                Build.Box(_weaponModel, new Vector3(0.045f, 0.05f, 0.85f), new Vector3(0, 0, -0.35f), metal, false);
+                Build.Box(_weaponModel, new Vector3(0.05f, 0.08f, 0.6f), new Vector3(0, -0.05f, -0.05f), wood, false);
+                Build.Mesh(_weaponModel, new CylinderMesh { TopRadius = 0.025f, BottomRadius = 0.025f, Height = 0.3f }, new Vector3(0, 0.06f, -0.15f), metal, false).RotationDegrees = new Vector3(90, 0, 0);
+                break;
+            case "carbine":
+                Build.Box(_weaponModel, new Vector3(0.05f, 0.07f, 0.65f), new Vector3(0, 0, -0.25f), metal, false);
+                Build.Box(_weaponModel, new Vector3(0.035f, 0.14f, 0.05f), new Vector3(0, -0.1f, -0.15f), metal, false);
+                Build.Box(_weaponModel, new Vector3(0.04f, 0.08f, 0.2f), new Vector3(0, -0.03f, 0.15f), metal, false);
+                break;
+            default:
             {
-                "crowbar" or "pipe" => new Color(0.35f, 0.36f, 0.38f),
-                "axe" => new Color(0.7f, 0.15f, 0.12f),
-                "knife" => new Color(0.75f, 0.75f, 0.78f),
-                _ => new Color(0.55f, 0.4f, 0.25f),
-            };
-            _weaponMesh.MaterialOverride = Build.Mat(color, 0.5f, 0.4f);
+                float len = item.Def.Range * 0.45f;
+                var color = item.Def.Id switch
+                {
+                    "crowbar" or "pipe" => new Color(0.35f, 0.36f, 0.38f),
+                    "axe" => new Color(0.7f, 0.15f, 0.12f),
+                    "knife" => new Color(0.75f, 0.75f, 0.78f),
+                    _ => new Color(0.55f, 0.4f, 0.25f),
+                };
+                Build.Box(_weaponModel, new Vector3(0.05f, 0.05f, len), new Vector3(0.05f, 0.05f, -len / 2f), Build.Mat(color, 0.5f, 0.4f), false)
+                    .RotationDegrees = new Vector3(25, 0, 0);
+                break;
+            }
         }
     }
 
     // ------------------------------------------------------------------ damage & status
 
-    public void TakeDamage(float amount, Alien source, float bleedChance = 0.3f)
+    public void TakeDamage(float amount, Alien source, float bleedChance = 0.3f, bool burn = false)
     {
         if (Dead) return;
         Stats.Health -= amount;
@@ -458,22 +633,27 @@ public partial class Player : CharacterBody3D
             Stats.Bleeding = true;
             Main.Instance.Hud.Log("You're bleeding!", new Color(1, 0.25f, 0.25f));
         }
-        _cam.Shake(0.8f);
+        if (burn)
+        {
+            if (Stats.BurnTimer <= 0) Main.Instance.Hud.Log("Your skin is burning! Burn gel or a first aid kit will help.", new Color(1f, 0.55f, 0.2f));
+            Stats.BurnTimer = Mathf.Max(Stats.BurnTimer, 25f);
+        }
+        Shake(0.8f);
         Main.Instance.Hud.FlashDamage();
         Main.Instance.Audio.Play(Sfx.Hurt);
         if (Sleeping) WakeUp("Pain tears you from sleep!");
-        if (source != null)
-        {
-            Velocity += (GlobalPosition - source.GlobalPosition).Flat().Normalized() * 4f;
-        }
+        if (source != null && IsInstanceValid(source))
+            Velocity += (GlobalPosition - source.GlobalPosition).Flat().Normalized() * 3f;
         CheckDeath(source);
     }
+
+    public void Shake(float amount) => _shake = Mathf.Max(_shake, amount);
 
     public void Stun(float seconds)
     {
         StunTimer = Mathf.Max(StunTimer, seconds);
         Stats.AddPanic(12f);
-        _cam.Shake(0.5f);
+        Shake(0.5f);
     }
 
     public void GrabbedBy(Alien alien)
@@ -482,9 +662,10 @@ public partial class Player : CharacterBody3D
         Grabber = alien;
         Grip = 100f;
         Sleeping = false;
+        _reloadTimer = 0;
         Main.Instance.Clock.SpeedMultiplier = 1f;
         Stats.AddPanic(35f);
-        _cam.Shake(1f);
+        Shake(1f);
     }
 
     public void BreakFree()
@@ -497,10 +678,7 @@ public partial class Player : CharacterBody3D
         Velocity = (GlobalPosition - g.GlobalPosition).Flat().Normalized() * 6f;
     }
 
-    public void ReleasedByGrabber()
-    {
-        Grabber = null;
-    }
+    public void ReleasedByGrabber() => Grabber = null;
 
     private void UpdateGrabbed(float dt)
     {
@@ -514,6 +692,10 @@ public partial class Player : CharacterBody3D
         hold.Y = GlobalPosition.Y;
         Velocity = (hold - GlobalPosition) * 10f;
         MoveAndSlide();
+        // Forced to look at it.
+        var toAlien = (Grabber.GlobalPosition - GlobalPosition).Flat();
+        if (toAlien.LengthSquared() > 0.01f)
+            Rotation = new Vector3(0, Mathf.LerpAngle(Rotation.Y, Mathf.Atan2(-toAlien.X, -toAlien.Z), dt * 4f), 0);
         if (Input.IsActionJustPressed("shove") || Input.IsActionJustPressed("attack")) Shove();
         Stats.AddPanic(6f * dt);
     }
@@ -525,10 +707,12 @@ public partial class Player : CharacterBody3D
         Velocity = Vector3.Zero;
         FlashlightOn = false;
         _flashlight.Visible = false;
+        _viewmodel.Visible = false;
         var t = CreateTween();
-        t.TweenProperty(_visual, "rotation:x", -Mathf.Pi / 2f, 0.6f);
-        t.Parallel().TweenProperty(_visual, "position:y", 0.25f, 0.6f);
+        t.TweenProperty(_head, "position:y", 0.25f, 0.8f).SetEase(Tween.EaseType.In);
+        t.Parallel().TweenProperty(_head, "rotation:z", 1.3f, 0.8f);
         string reason = source != null ? "Killed by something you never understood."
+            : Stats.BurnTimer > 0 ? "The burns were too much."
             : Stats.Bleeding ? "You bled out."
             : Stats.Thirst >= 90 ? "You died of dehydration."
             : Stats.Hunger >= 90 ? "You starved."
@@ -541,7 +725,7 @@ public partial class Player : CharacterBody3D
         if (Dead) return;
         Dead = true;
         Grabber = null;
-        Visible = false;
+        _viewmodel.Visible = false;
         Main.Instance.GameOver("You were taken. Nobody ever found out where.");
     }
 
@@ -611,13 +795,23 @@ public partial class Player : CharacterBody3D
                     Stats.Bleeding = false;
                     hud.Log("The bleeding stops.", new Color(0.6f, 1f, 0.6f));
                 }
+                if (def.TreatsBurns && Stats.BurnTimer > 0)
+                {
+                    Stats.BurnTimer = 0;
+                    hud.Log("The burning eases.", new Color(0.6f, 1f, 0.6f));
+                }
                 hud.Log($"You {def.UseVerb.ToLower()} the {def.Name.ToLower()}.");
                 Inventory.Remove(item);
                 NoiseSystem.Emit(GetTree(), GlobalPosition, 2f, NoiseKind.Search, this);
                 break;
             case ItemKind.Weapon:
+            case ItemKind.Gun:
                 Equip(Equipped == item ? null : item);
-                hud.Log(Equipped == null ? $"You put away the {def.Name.ToLower()}." : $"You grip the {def.Name.ToLower()}.");
+                hud.Log(Equipped == null ? $"You put away the {def.Name.ToLower()}." : $"You ready the {def.Name.ToLower()}.");
+                break;
+            case ItemKind.Ammo:
+                if (Equipped?.Def.Kind == ItemKind.Gun && Equipped.Def.AmmoId == def.Id) StartReload();
+                else hud.Log($"Nothing equipped takes {def.Name.ToLower()}.");
                 break;
             case ItemKind.Battery:
                 Battery = Mathf.Max(Battery, def.Charge);
@@ -626,13 +820,18 @@ public partial class Player : CharacterBody3D
                 Main.Instance.Audio.Play(Sfx.Click);
                 break;
             case ItemKind.Throwable:
-                var from = GlobalPosition + Vector3.Up * 1.4f;
-                var to = AimPoint;
-                var flat = (to - GlobalPosition).Flat();
-                if (flat.Length() > 13f) to = GlobalPosition + flat.Normalized() * 13f;
+            {
+                var from = EyePosition + LookDirection * 0.5f;
+                var query = PhysicsRayQueryParameters3D.Create(EyePosition, EyePosition + LookDirection * 14f, Layers.Sight, new Godot.Collections.Array<Rid> { GetRid() });
+                var hit = GetWorld3D().DirectSpaceState.IntersectRay(query);
+                var to = hit.Count > 0 ? (Vector3)hit["position"] - LookDirection * 0.3f : EyePosition + LookDirection * 14f;
                 ThrownObject.Throw(Main.Instance.WorldRoot, from, to, def.Id == "flare");
                 Inventory.Remove(item);
                 hud.Log(def.Id == "flare" ? "You strike the flare and toss it. Red light floods the street." : "You wind the alarm clock and throw it. It starts ringing wildly.");
+                break;
+            }
+            case ItemKind.Radio:
+                Main.Instance.Radio.Tune(this);
                 break;
             case ItemKind.Artifact:
                 Inventory.Remove(item);
@@ -644,7 +843,7 @@ public partial class Player : CharacterBody3D
 
     public void DropItem(Item item)
     {
-        if (!Inventory.Items.Contains(item)) return;
+        if (item == null || !Inventory.Items.Contains(item)) return;
         if (Equipped == item) Equip(null);
         Inventory.Remove(item);
         var pile = new LootContainer { DisplayName = "Dropped Items" };
@@ -652,23 +851,5 @@ public partial class Player : CharacterBody3D
         Main.Instance.WorldRoot.AddChild(pile);
         pile.GlobalPosition = GlobalPosition + Facing * 0.6f;
         Main.Instance.Hud.Log($"You drop the {item.Def.Name.ToLower()}.");
-    }
-
-    // ------------------------------------------------------------------ noise rings
-
-    public void ShowNoiseRing(Vector3 position, float radius, bool mine)
-    {
-        if (position.DistanceTo(GlobalPosition) > 40f) return;
-        var ring = _rings[_ringIndex++ % _rings.Length];
-        ring.GlobalPosition = new Vector3(position.X, 0.1f, position.Z);
-        ring.Scale = Vector3.One * 0.3f;
-        ring.Visible = true;
-        var mat = (StandardMaterial3D)ring.MaterialOverride;
-        var color = mine ? new Color(1f, 1f, 1f, 0.55f) : new Color(1f, 0.35f, 0.35f, 0.55f);
-        mat.AlbedoColor = color;
-        var t = ring.CreateTween();
-        t.TweenProperty(ring, "scale", new Vector3(radius, 1, radius), 0.6f).SetEase(Tween.EaseType.Out);
-        t.Parallel().TweenProperty(mat, "albedo_color", new Color(color.R, color.G, color.B, 0f), 0.8f);
-        t.TweenCallback(Callable.From(() => ring.Visible = false));
     }
 }

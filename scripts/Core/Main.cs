@@ -14,7 +14,7 @@ public partial class Main : Node3D
     public Node3D WorldRoot { get; private set; }
     public GameClock Clock { get; private set; }
     public Player Player { get; private set; }
-    public CameraRig CameraRig { get; private set; }
+    public RadioNetwork Radio { get; private set; }
     public Hud Hud { get; private set; }
     public FieldJournal Journal { get; private set; }
     public ProceduralAudio Audio { get; private set; }
@@ -93,15 +93,13 @@ public partial class Main : Node3D
         Species = AlienSpecies.Generate(_rng);
         Journal = new FieldJournal(Species, _rng);
 
-        // --- Player & camera
+        Radio = new RadioNetwork(Species, _rng);
+
+        // --- Player (first person)
         Player = new Player { Name = "Player" };
-        CameraRig = new CameraRig();
-        WorldRoot.AddChild(CameraRig);
-        Player.Setup(CameraRig);
         WorldRoot.AddChild(Player);
         Player.GlobalPosition = _town.PlayerSpawn;
-        CameraRig.Target = Player;
-        CameraRig.GlobalPosition = Player.GlobalPosition;
+        Player.Rotation = new Vector3(0, _rng.RandfRange(0, Mathf.Tau), 0);
 
         // --- UI, sound, director
         Audio = new ProceduralAudio { ProcessMode = ProcessModeEnum.Always };
@@ -117,8 +115,8 @@ public partial class Main : Node3D
         _navRegion.BakeNavigationMesh(true);
 
         Hud.Log("You wake on the floor of a house that isn't yours. The power is out.", new Color(0.85f, 0.85f, 0.75f));
-        Hud.Log("Three nights ago something fell from the sky. Then the screaming started. Then the silence.", new Color(0.85f, 0.85f, 0.75f));
-        Hud.Log("Search the house (E). Find food, water, something to fight with.", new Color(0.75f, 0.85f, 1f));
+        Hud.Log("Three nights ago something fell from the sky. Then the phones died. Then the TV. Nothing from the government since.", new Color(0.85f, 0.85f, 0.75f));
+        Hud.Log("You have a pistol with 8 rounds and a radio. Search the house (E). Every shot will be heard.", new Color(0.75f, 0.85f, 1f));
     }
 
     private async void OnNavigationReady()
@@ -133,6 +131,7 @@ public partial class Main : Node3D
         Director.Begin(_town.ImpactSite);
         if (OS.GetCmdlineUserArgs().Contains("--selftest")) AddChild(new SelfTest());
         Hud.Log($"There's a faint green glow on the horizon to the {Build.Compass(Player.GlobalPosition, _town.ImpactSite)}.", new Color(0.7f, 1f, 0.85f));
+        Hud.Log($"The last broadcast mentioned a military checkpoint to the {Build.Compass(Player.GlobalPosition, _town.Checkpoint)}.", new Color(0.75f, 0.85f, 1f));
     }
 
     public override void _Process(double delta)
@@ -146,13 +145,6 @@ public partial class Main : Node3D
             return;
         }
         if (Player == null) return;
-
-        // Hide the roof of whichever building the player is in (it keeps casting shadow, so interiors stay dim).
-        foreach (var house in _houses)
-        {
-            bool inside = house.Contains(Player.GlobalPosition);
-            house.Roof.CastShadow = inside ? GeometryInstance3D.ShadowCastingSetting.ShadowsOnly : GeometryInstance3D.ShadowCastingSetting.On;
-        }
 
         // Feed the soundscape.
         float nearest = Player.NearestAlienDistance();

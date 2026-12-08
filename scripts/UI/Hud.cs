@@ -35,6 +35,12 @@ public partial class Hud : CanvasLayer
     private Control _gameOver;
     private Label _gameOverText;
     private Label _pausedLabel;
+    private Control _crosshair;
+    private readonly ColorRect[] _crossLines = new ColorRect[4];
+    private Label _hitMarker;
+    private Label _ammo;
+    private Label _compass;
+    private ProgressBar _reloadBar;
     private float _helpTimer = 18f;
 
     public bool PointerOverUi
@@ -142,6 +148,7 @@ public partial class Hud : CanvasLayer
         _grabBar = MakeBar(new Color(0.9f, 0.2f, 0.2f), new Vector2(400, 18));
         _grabBox.AddChild(_grabBar);
 
+        BuildCombatHud(root);
         BuildInventoryPanel(root);
         BuildJournalPanel(root);
         BuildHelpPanel(root);
@@ -218,6 +225,66 @@ public partial class Hud : CanvasLayer
         _bars[name] = bar;
     }
 
+    private void BuildCombatHud(Control root)
+    {
+        _crosshair = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
+        root.AddChild(_crosshair);
+        _crosshair.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.Center);
+        for (int i = 0; i < 4; i++)
+        {
+            _crossLines[i] = new ColorRect { Color = new Color(1, 1, 1, 0.8f), MouseFilter = Control.MouseFilterEnum.Ignore, Size = i < 2 ? new Vector2(2, 8) : new Vector2(8, 2) };
+            _crosshair.AddChild(_crossLines[i]);
+        }
+        _hitMarker = MakeLabel(30, new Color(1f, 1f, 1f));
+        _hitMarker.Text = "x";
+        _hitMarker.Modulate = new Color(1, 1, 1, 0);
+        _hitMarker.HorizontalAlignment = HorizontalAlignment.Center;
+        _hitMarker.VerticalAlignment = VerticalAlignment.Center;
+        _crosshair.AddChild(_hitMarker);
+        _hitMarker.Position = new Vector2(-20, -24);
+        _hitMarker.Size = new Vector2(40, 40);
+
+        _reloadBar = MakeBar(new Color(0.9f, 0.9f, 0.85f), new Vector2(80, 4));
+        _crosshair.AddChild(_reloadBar);
+        _reloadBar.Position = new Vector2(-40, 26);
+
+        _ammo = MakeLabel(22, new Color(0.95f, 0.92f, 0.85f));
+        _ammo.HorizontalAlignment = HorizontalAlignment.Center;
+        root.AddChild(_ammo);
+        _ammo.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.CenterBottom);
+        _ammo.OffsetTop = -60;
+        _ammo.OffsetBottom = -24;
+        _ammo.OffsetLeft = -300;
+        _ammo.OffsetRight = 300;
+
+        _compass = MakeLabel(18, new Color(0.85f, 0.88f, 0.9f));
+        _compass.HorizontalAlignment = HorizontalAlignment.Center;
+        root.AddChild(_compass);
+        _compass.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.CenterTop);
+        _compass.OffsetTop = 14;
+        _compass.OffsetLeft = -300;
+        _compass.OffsetRight = 300;
+        _compass.OffsetBottom = 44;
+    }
+
+    public void HitMarker(bool critical)
+    {
+        _hitMarker.AddThemeColorOverride("font_color", critical ? new Color(1f, 0.3f, 0.3f) : new Color(1f, 1f, 1f));
+        _hitMarker.Modulate = new Color(1, 1, 1, 1);
+        var t = _hitMarker.CreateTween();
+        t.TweenProperty(_hitMarker, "modulate:a", 0f, 0.3f);
+    }
+
+    private static readonly string[] CompassPoints = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+
+    private string CompassText(float heading)
+    {
+        // A strip of the three nearest points, current heading in the middle.
+        int idx = (int)Mathf.Round(heading / 45f) % 8;
+        string left = CompassPoints[(idx + 7) % 8], right = CompassPoints[(idx + 1) % 8];
+        return $"{left}   ·   ·   [ {CompassPoints[idx]} {heading:000} ]   ·   ·   {right}";
+    }
+
     private void BuildInventoryPanel(Control root)
     {
         _inventoryPanel = Panel(root, 0.85f);
@@ -232,7 +299,7 @@ public partial class Hud : CanvasLayer
         _inventoryHeader = MakeLabel(18, new Color(0.95f, 0.9f, 0.75f));
         box.AddChild(_inventoryHeader);
         var hint = MakeLabel(12, new Color(0.6f, 0.65f, 0.7f));
-        hint.Text = "Click an action. [Tab] close.";
+        hint.Text = "Click an action. [Tab] close. Heavier loads slow you down.";
         box.AddChild(hint);
         var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         box.AddChild(scroll);
@@ -264,14 +331,14 @@ public partial class Hud : CanvasLayer
         _helpPanel.OffsetTop = 14;
         var text = MakeLabel(13, new Color(0.85f, 0.85f, 0.85f));
         text.Text =
-            "WASD  move          Mouse  aim / face\n" +
-            "Shift  sprint       C / Ctrl  toggle sneak\n" +
-            "LMB  attack         Space  shove / break free\n" +
+            "WASD  move          Mouse  look\n" +
+            "Shift  sprint       C / Ctrl  toggle crouch\n" +
+            "LMB  fire / swing   RMB  aim down sights\n" +
+            "R  reload           Space  shove / break free\n" +
             "E  interact / loot  F  flashlight\n" +
             "Tab  inventory      J  field journal\n" +
-            "Z  sleep            , .  or MMB-drag  rotate camera\n" +
-            "Wheel  zoom         Esc  pause      F1  this help\n\n" +
-            "You only see what's in front of you.\nYou don't know what they are. Watch. Learn. Survive.";
+            "Z  sleep            Esc  pause      F1  this help\n\n" +
+            "Gunshots carry for blocks. Everything out there hears them.\nYou don't know what they are. Watch. Learn. Survive.";
         _helpPanel.AddChild(text);
     }
 
@@ -361,6 +428,12 @@ public partial class Hud : CanvasLayer
         }
         _pausedLabel.Visible = GetTree().Paused;
 
+        bool uiOpen = _inventoryPanel.Visible || _journalPanel.Visible || GetTree().Paused || _gameOver.Visible;
+        var wanted = uiOpen ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Captured;
+        if (Input.MouseMode != wanted && DisplayServer.GetName() != "headless") Input.MouseMode = wanted;
+
+        UpdateCombatHud();
+
         var s = _player.Stats;
         _time.Text = $"Day {_clock.Day}   {_clock.TimeString}";
         _subtime.Text = (_player.Sleeping ? "Sleeping..." : PhaseOfDay()) + $"     Field journal: {_journal.KnownCount} discoveries";
@@ -374,11 +447,11 @@ public partial class Hud : CanvasLayer
         _moodlets.Text = s.Moodlets();
 
         var flags = new List<string>();
-        if (_player.Sneaking) flags.Add("SNEAKING");
+        if (_player.Sneaking) flags.Add("CROUCHED");
         if (_player.Sprinting) flags.Add("SPRINTING");
         if (_player.FlashlightOn) flags.Add(_player.Battery > 100 ? "LIGHT (alien cell)" : "LIGHT ON");
         if (_player.StunTimer > 0) flags.Add("NUMB");
-        _info.Text = $"Hands: {_player.Equipped?.Label ?? "bare fists"}\nCarrying {_player.Inventory.TotalWeight:0.0} / {Inventory.MaxWeight:0} kg\n{string.Join("  ", flags)}";
+        _info.Text = $"Carrying {_player.Inventory.TotalWeight:0.0} / {Inventory.MaxWeight:0} kg\n{string.Join("  ", flags)}";
 
         _prompt.Text = _player.Focus != null && !_player.Dead && !_player.Sleeping ? $"[E] {_player.Focus.Prompt}" : "";
 
@@ -395,6 +468,31 @@ public partial class Hud : CanvasLayer
         _sleepFade.Color = new Color(0, 0, 0, Mathf.MoveToward(_sleepFade.Color.A, sleepTarget, dt * 0.8f));
 
         if (_inventoryPanel.Visible) RefreshInventory();
+    }
+
+    private void UpdateCombatHud()
+    {
+        bool alive = !_player.Dead && !_player.Sleeping;
+        _crosshair.Visible = alive;
+        _compass.Visible = alive;
+        _compass.Text = CompassText(_player.HeadingDegrees);
+        var gun = _player.Equipped?.Def.Kind == ItemKind.Gun ? _player.Equipped : null;
+        float gap = 6f + (gun != null ? _player.CurrentSpread * 9f : 2f);
+        bool aimedGun = gun != null && _player.Aiming;
+        foreach (var line in _crossLines) line.Visible = !aimedGun;
+        _crossLines[0].Position = new Vector2(-1, -gap - 8);
+        _crossLines[1].Position = new Vector2(-1, gap);
+        _crossLines[2].Position = new Vector2(-gap - 8, -1);
+        _crossLines[3].Position = new Vector2(gap, -1);
+        _reloadBar.Visible = _player.Reloading;
+        _reloadBar.Value = _player.ReloadProgress * 100f;
+
+        if (gun != null)
+            _ammo.Text = $"{gun.Def.Name}    {gun.Loaded} / {gun.Def.MagSize}    [{_player.Inventory.Rounds(gun.Def.AmmoId)}]" + (_player.Reloading ? "   reloading..." : "");
+        else if (_player.Equipped != null)
+            _ammo.Text = _player.Equipped.Label;
+        else _ammo.Text = "";
+        _ammo.Visible = alive;
     }
 
     private string PhaseOfDay()
@@ -433,12 +531,12 @@ public partial class Hud : CanvasLayer
             var row = new HBoxContainer();
             _inventoryList.AddChild(row);
             var name = MakeLabel(14, item == _player.Equipped ? new Color(0.6f, 1f, 0.6f) : new Color(0.9f, 0.9f, 0.88f));
-            name.Text = (item == _player.Equipped ? "> " : "") + $"{item.Label}  ({item.Def.Weight:0.0}kg)";
+            name.Text = (item == _player.Equipped ? "> " : "") + $"{item.Label}  ({item.Weight:0.0}kg)";
             name.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
             name.TooltipText = item.Def.Description;
             name.MouseFilter = Control.MouseFilterEnum.Pass;
             row.AddChild(name);
-            var use = new Button { Text = item == _player.Equipped ? "Unequip" : item.Def.UseVerb, FocusMode = Control.FocusModeEnum.None };
+            var use = new Button { Text = item == _player.Equipped ? "Holster" : item.Def.UseVerb, FocusMode = Control.FocusModeEnum.None };
             var captured = item;
             use.Pressed += () => { _player.UseItem(captured); _inventorySignature = ""; };
             row.AddChild(use);

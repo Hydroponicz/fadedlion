@@ -2,7 +2,7 @@ using Godot;
 
 namespace FadedLion;
 
-public enum NoiseKind { Footstep, SneakStep, Combat, Door, Search, Shriek, Alarm, Flare, Impact, Voice }
+public enum NoiseKind { Footstep, SneakStep, Combat, Door, Search, Shriek, Alarm, Flare, Impact, Voice, Gunshot, Radio }
 
 /// <summary>
 /// Sound propagation. Everything the player does makes noise; aliens may (or may not) hear it,
@@ -18,8 +18,6 @@ public static class NoiseSystem
             if (node is Alien alien && alien != source && GodotObject.IsInstanceValid(alien))
                 alien.HearNoise(position, radius, kind);
         }
-        if (kind != NoiseKind.Footstep && kind != NoiseKind.SneakStep)
-            Main.Instance?.Player?.ShowNoiseRing(position, radius, source is Player);
     }
 }
 

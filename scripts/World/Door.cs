@@ -18,7 +18,7 @@ public partial class Door : Node3D, IInteractable
     private float _swing = 1f;
 
     public string Prompt => IsOpen ? "Close door" : "Open door";
-    public Vector3 InteractPosition => _panel.GlobalPosition;
+    public Vector3 InteractPosition => _panel.GlobalPosition + Vector3.Up * 1.05f;
     public bool CanInteract => !Broken;
 
     public override void _Ready()

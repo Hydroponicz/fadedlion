@@ -14,6 +14,7 @@ public sealed class SurvivalStats
     public float Fatigue = 5f;
     public float Panic = 0f;
     public bool Bleeding;
+    public float BurnTimer;
 
     /// <summary>Panic as 0..1, drives vignette, heartbeat and shaky hands.</summary>
     public float PanicNormalized => Panic / 100f;
@@ -34,9 +35,14 @@ public sealed class SurvivalStats
 
         // Health
         if (Bleeding) Health -= 0.9f * realDelta;
+        if (BurnTimer > 0)
+        {
+            BurnTimer -= realDelta;
+            Health -= 0.6f * realDelta;
+        }
         if (Hunger >= 90) Health -= 0.25f * realDelta;
         if (Thirst >= 90) Health -= 0.4f * realDelta;
-        if (!Bleeding && Hunger < 60 && Thirst < 60 && Health < 100)
+        if (!Bleeding && BurnTimer <= 0 && Hunger < 60 && Thirst < 60 && Health < 100)
             Health = Mathf.Min(100, Health + (resting ? 0.6f : 0.12f) * realDelta);
 
         // Panic eases naturally when nothing is feeding it.
@@ -49,6 +55,7 @@ public sealed class SurvivalStats
     {
         var parts = new System.Collections.Generic.List<string>();
         if (Bleeding) parts.Add("[color=#ff5050]Bleeding[/color]");
+        if (BurnTimer > 0) parts.Add("[color=#ff9030]Burned[/color]");
         if (Hunger > 70) parts.Add(Hunger > 90 ? "[color=#ff7050]Starving[/color]" : "[color=#e0b060]Hungry[/color]");
         if (Thirst > 70) parts.Add(Thirst > 90 ? "[color=#ff7050]Parched[/color]" : "[color=#60b0e0]Thirsty[/color]");
         if (Fatigue > 70) parts.Add(Fatigue > 90 ? "[color=#ff7050]Exhausted[/color]" : "[color=#a0a0c0]Tired[/color]");

@@ -20,6 +20,7 @@ public sealed class TownGenerator
     public Vector3 RoadPoint => new(RoadLines[1], 0, RoadLines[1]);
     public Vector3 PlayerSpawn;
     public Vector3 ImpactSite;
+    public Vector3 Checkpoint;
 
     private readonly Node3D _root;
     private readonly RandomNumberGenerator _rng;
@@ -91,6 +92,7 @@ public sealed class TownGenerator
         }
 
         BuildStreetFurniture();
+        BuildCheckpoint();
         BuildBorder();
     }
 
@@ -157,7 +159,7 @@ public sealed class TownGenerator
                 if (Mathf.Abs(along - RoadLines[_rng.RandiRange(0, 3)]) < 6) continue;
                 bool vertical = _rng.Randf() < 0.5f;
                 var pos = vertical ? new Vector3(r + _rng.RandfRange(-2.2f, 2.2f), 0, along) : new Vector3(along, 0, r + _rng.RandfRange(-2.2f, 2.2f));
-                Car(pos, (vertical ? 0 : 90) + _rng.RandfRange(-25, 25));
+                Car(pos, (vertical ? 0 : 90) + _rng.RandfRange(-25, 25), police: _rng.Randf() < 0.22f);
             }
         }
     }
@@ -301,6 +303,12 @@ public sealed class TownGenerator
         // Table tucked into the last corner, clear of the doorways.
         var tableAt = Corners(room, 0.75f)[3];
         Build.StaticBox(house, new Vector3(1.0f, 0.75f, 0.8f), new Vector3(tableAt.X, 0.375f, tableAt.Y), _wood);
+        if (_rng.Randf() < 0.4f)
+        {
+            var note = new Readable { Title = "Note", Text = Readable.HouseNotes[_rng.RandiRange(0, Readable.HouseNotes.Length - 1)] };
+            house.AddChild(note);
+            note.Position = new Vector3(tableAt.X, 0.76f, tableAt.Y);
+        }
     }
 
     private void FurnishBedroom(Node3D house, Rect2 room)
@@ -312,6 +320,8 @@ public sealed class TownGenerator
         corners = Corners(room, 0.5f);
         Furniture(house, corners[0], new Vector3(1.0f, 2.0f, 0.6f), _wood, "Wardrobe", "wardrobe");
         Furniture(house, corners[1], new Vector3(0.6f, 0.9f, 0.4f), _white, "Medicine Cabinet", "cabinet");
+        if (_rng.Randf() < 0.22f)
+            Furniture(house, corners[2], new Vector3(0.7f, 1.4f, 0.6f), Build.Mat(new Color(0.15f, 0.17f, 0.15f), 0.4f, 0.7f), "Gun Safe", "gunsafe");
     }
 
     private static Vector2[] Corners(Rect2 r, float inset)
@@ -375,23 +385,79 @@ public sealed class TownGenerator
         Build.Mesh(body, new SphereMesh { Radius = r, Height = r * 1.6f }, new Vector3(0, h, 0), _leaves);
     }
 
-    private void Car(Vector3 pos, float yawDeg)
+    private void Car(Vector3 pos, float yawDeg, bool police = false)
     {
         var body = new StaticBody3D { CollisionLayer = Layers.World };
         _root.AddChild(body);
         body.Position = pos;
         body.RotationDegrees = new Vector3(0, yawDeg, 0);
-        var paint = Build.Mat(new Color(_rng.RandfRange(0.15f, 0.6f), _rng.RandfRange(0.15f, 0.4f), _rng.RandfRange(0.15f, 0.5f)), 0.5f, 0.3f);
+        var paint = police ? Build.Mat(new Color(0.08f, 0.08f, 0.1f), 0.4f, 0.4f)
+            : Build.Mat(new Color(_rng.RandfRange(0.15f, 0.6f), _rng.RandfRange(0.15f, 0.4f), _rng.RandfRange(0.15f, 0.5f)), 0.5f, 0.3f);
         Build.SolidBox(body, new Vector3(1.8f, 0.8f, 4.2f), new Vector3(0, 0.6f, 0), paint);
+        if (police)
+        {
+            Build.Box(body, new Vector3(1.82f, 0.3f, 1.6f), new Vector3(0, 0.75f, 0), Build.Mat(new Color(0.85f, 0.85f, 0.85f)));
+            Build.Box(body, new Vector3(0.5f, 0.12f, 0.25f), new Vector3(-0.3f, 1.66f, -0.2f), Build.Mat(new Color(0.5f, 0.05f, 0.05f)));
+            Build.Box(body, new Vector3(0.5f, 0.12f, 0.25f), new Vector3(0.3f, 1.66f, -0.2f), Build.Mat(new Color(0.05f, 0.1f, 0.5f)));
+        }
         Build.Box(body, new Vector3(1.6f, 0.6f, 2.0f), new Vector3(0, 1.3f, -0.2f), Build.Transparent(new Color(0.1f, 0.12f, 0.15f, 0.8f)));
         var tire = Build.Mat(new Color(0.05f, 0.05f, 0.05f));
         foreach (var (x, z) in new[] { (-0.85f, 1.3f), (0.85f, 1.3f), (-0.85f, -1.3f), (0.85f, -1.3f) })
             Build.Mesh(body, new CylinderMesh { TopRadius = 0.35f, BottomRadius = 0.35f, Height = 0.25f }, new Vector3(x, 0.35f, z), tire)
                 .RotationDegrees = new Vector3(0, 0, 90);
-        var trunk = new LootContainer { DisplayName = "Car Trunk" };
-        trunk.Items.AddRange(ItemDb.RollLoot("car", _rng));
+        var trunk = new LootContainer { DisplayName = police ? "Police Cruiser Trunk" : "Car Trunk" };
+        trunk.Items.AddRange(ItemDb.RollLoot(police ? "police" : "car", _rng));
         body.AddChild(trunk);
         trunk.Position = new Vector3(0, 0, 2.5f);
+    }
+
+    // ---------------------------------------------------------------- the abandoned checkpoint
+
+    private static readonly string[] RadioLogs =
+    {
+        "FIELD RADIO LOG. 0340: Lost contact with battalion. 0410: Lost contact with brigade. 0500: No response on any federal net. Holding position.",
+        "FIELD RADIO LOG. Command says hold. Command has said nothing else for nine hours. Sgt. thinks there is no command anymore.",
+        "FIELD RADIO LOG. Rounds don't do much against the big ones. Aim high. Aim for whatever they see with. God help us.",
+    };
+
+    private void BuildCheckpoint()
+    {
+        // At a crossroads away from where the player wakes up.
+        Vector3 at = Vector3.Zero;
+        for (int tries = 0; tries < 20; tries++)
+        {
+            at = new Vector3(RoadLines[_rng.RandiRange(1, 2)], 0, RoadLines[_rng.RandiRange(0, 3)]);
+            if (at.DistanceTo(PlayerSpawn) > 35f && at.DistanceTo(ImpactSite) > 25f) break;
+        }
+        Checkpoint = at;
+        var sand = Build.Mat(new Color(0.55f, 0.5f, 0.38f));
+        var olive = Build.Mat(new Color(0.25f, 0.29f, 0.18f));
+        // Sandbag walls with gaps.
+        foreach (var (pos, size) in new[]
+        {
+            (new Vector3(-3.5f, 0.45f, -5f), new Vector3(4f, 0.9f, 0.8f)), (new Vector3(3.5f, 0.45f, -5f), new Vector3(4f, 0.9f, 0.8f)),
+            (new Vector3(-3.5f, 0.45f, 5f), new Vector3(4f, 0.9f, 0.8f)), (new Vector3(3.5f, 0.45f, 5f), new Vector3(4f, 0.9f, 0.8f)),
+            (new Vector3(-5.5f, 0.45f, 0f), new Vector3(0.8f, 0.9f, 4f)), (new Vector3(5.5f, 0.45f, 0f), new Vector3(0.8f, 0.9f, 4f)),
+        })
+            Build.StaticBox(_root, size, at + pos, sand);
+        // Truck
+        var truck = Build.StaticBox(_root, new Vector3(2.4f, 2.2f, 5.5f), at + new Vector3(8.5f, 1.1f, 2f), olive);
+        truck.RotationDegrees = new Vector3(0, _rng.RandfRange(-15, 15), 0);
+        // Tent
+        Build.StaticBox(_root, new Vector3(3f, 1.8f, 2.5f), at + new Vector3(-8.5f, 0.9f, -2f), olive);
+        // Crates
+        for (int i = 0; i < 3; i++)
+        {
+            var p = at + new Vector3(-2f + i * 2f, 0, _rng.RandfRange(-1.5f, 1.5f));
+            Build.StaticBox(_root, new Vector3(1.0f, 0.6f, 0.6f), p + Vector3.Up * 0.3f, olive);
+            AddContainer(_root, p + new Vector3(0, 0, 0.55f), "Military Crate", "military");
+        }
+        var log = new Readable { Title = "Field Radio Log", Text = RadioLogs[_rng.RandiRange(0, RadioLogs.Length - 1)] };
+        _root.AddChild(log);
+        log.Position = at + new Vector3(0, 0.62f, 2.8f);
+        Build.StaticBox(_root, new Vector3(0.8f, 0.6f, 0.5f), at + new Vector3(0, 0.3f, 2.8f), olive);
+        // A dead floodlight.
+        Build.Mesh(_root, new CylinderMesh { TopRadius = 0.05f, BottomRadius = 0.05f, Height = 3f }, at + new Vector3(4f, 1.5f, -3.5f), olive);
     }
 
     // ---------------------------------------------------------------- the landing site

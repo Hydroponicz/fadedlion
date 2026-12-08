@@ -25,8 +25,10 @@ public sealed class FieldJournal
     {
         _species = species;
         _rng = rng;
-        AddEntry("Something came down three nights ago. The power went out. The radio is static. I don't know what they are. I'm writing down everything I learn.");
+        AddEntry("Something came down three nights ago. The power went out, then the phones, then the TV. Nothing from the government since. I don't know what they are. I'm writing down everything I learn.");
     }
+
+    public void AddNote(string text) => AddEntry(text);
 
     private void AddEntry(string text)
     {
